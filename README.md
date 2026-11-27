@@ -1,261 +1,305 @@
-# F5-TTS: A Fairytaler that Fakes Fluent and Faithful Speech with Flow Matching
+# F5-TTS-RO: Extending F5-TTS to Romanian TTS via Lightweight Input Adaptation
 
-[![python](https://img.shields.io/badge/Python-3.10-brightgreen)](https://github.com/SWivid/F5-TTS)
-[![arXiv](https://img.shields.io/badge/arXiv-2410.06885-b31b1b.svg?logo=arXiv)](https://arxiv.org/abs/2410.06885)
-[![demo](https://img.shields.io/badge/GitHub-Demo%20page-orange.svg)](https://swivid.github.io/F5-TTS/)
-[![hfspace](https://img.shields.io/badge/🤗-Space%20demo-yellow)](https://huggingface.co/spaces/mrfakename/E2-F5-TTS)
-[![msspace](https://img.shields.io/badge/🤖-Space%20demo-blue)](https://modelscope.cn/studios/modelscope/E2-F5-TTS)
-[![lab](https://img.shields.io/badge/X--LANCE-Lab-grey?labelColor=lightgrey)](https://x-lance.sjtu.edu.cn/)
-[![lab](https://img.shields.io/badge/Peng%20Cheng-Lab-grey?labelColor=lightgrey)](https://www.pcl.ac.cn)
-<!-- <img src="https://github.com/user-attachments/assets/12d7749c-071a-427c-81bf-b87b91def670" alt="Watermark" style="width: 40px; height: auto"> -->
+[![Paper (ConsILR-2025)](https://img.shields.io/badge/ConsILR--2025-10.47743%2FConsILR2025.04-blue)](https://doi.org/10.47743/ConsILR2025.04)
+[![arXiv](https://img.shields.io/badge/arXiv-2512.12297-b31b1b.svg)](https://arxiv.org/abs/2512.12297)
+[![Google Scholar](https://img.shields.io/badge/Google%20Scholar-Citation-4285F4)](https://scholar.google.com/citations?view_op=view_citation&hl=ro&user=PsVJEdcAAAAJ&citation_for_view=PsVJEdcAAAAJ:qjMakFHDy7sC)
+[![Audio Samples](https://img.shields.io/badge/Audio-Samples-orange)](samples/)
+[![License: MIT](https://img.shields.io/badge/Code%20License-MIT-green.svg)](LICENSE)
 
-**F5-TTS**: Diffusion Transformer with ConvNeXt V2, faster trained and inference.
+Official implementation of **F5-TTS-RO: Extending F5-TTS to Romanian TTS via Lightweight Input Adaptation**
+by Radu-Gabriel Chivereanu and Tiberiu Boroș (Research Institute for Artificial Intelligence
+"Mihai Drăgănescu", Romanian Academy / RACAI), published at
+[ConsILR-2025](https://conferences.info.uaic.ro/consilr/2025/proceedings-2025.html)
+([PDF](https://conferences.info.uaic.ro/consilr/2025/papers/RChivereanu.pdf),
+[arXiv:2512.12297](https://arxiv.org/abs/2512.12297),
+[Google Scholar](https://scholar.google.com/citations?view_op=view_citation&hl=ro&user=PsVJEdcAAAAJ&citation_for_view=PsVJEdcAAAAJ:qjMakFHDy7sC)).
 
-**E2 TTS**: Flat-UNet Transformer, closest reproduction from [paper](https://arxiv.org/abs/2406.18009).
+This codebase starts from [SWivid/F5-TTS](https://github.com/SWivid/F5-TTS) (leaving the
+upstream `DiT` backbone and `Trainer` untouched) and adds the Romanian input-level adapter,
+frozen-backbone trainer, configs, and CLI/Gradio wiring. Audio samples are available at
+[`samples/`](samples/).
 
-**Sway Sampling**: Inference-time flow step sampling strategy, greatly improves performance
+### What's New vs. Upstream F5-TTS
 
-### Thanks to all the contributors !
+- [`src/f5_tts/model/backbones/ro_dit.py`](src/f5_tts/model/backbones/ro_dit.py): `LanguageModule` and `RoDiT(DiT)` backbone with `~` code-switching.
+- [`src/f5_tts/model/language_trainer.py`](src/f5_tts/model/language_trainer.py): `LanguageAdapterTrainer(Trainer)` with frozen base weights and `adapter_*.safetensors` export.
+- [`src/f5_tts/configs/ROTTS_v1_Base.yaml`](src/f5_tts/configs/ROTTS_v1_Base.yaml), [`ROTTS_Small.yaml`](src/f5_tts/configs/ROTTS_Small.yaml), [`run_training.sh`](run_training.sh), [`src/f5_tts/train/compare.py`](src/f5_tts/train/compare.py): Ro-F5TTS configs, training launcher, and comparison script.
+- Minimal wiring hooks in `model/` ([`__init__.py`](src/f5_tts/model/__init__.py), [`cfm.py`](src/f5_tts/model/cfm.py), [`utils.py`](src/f5_tts/model/utils.py), [`dataset.py`](src/f5_tts/model/dataset.py)), `infer/` ([`infer_cli.py`](src/f5_tts/infer/infer_cli.py), [`infer_gradio.py`](src/f5_tts/infer/infer_gradio.py), [`utils_infer.py`](src/f5_tts/infer/utils_infer.py)), and `train/` ([`finetune_cli.py`](src/f5_tts/train/finetune_cli.py), [`train.py`](src/f5_tts/train/train.py), [`finetune_gradio.py`](src/f5_tts/train/finetune_gradio.py)).
 
-## News
-- **2025/03/12**: 🔥 F5-TTS v1 base model with better training and inference performance. [Few demo](https://swivid.github.io/F5-TTS_updates).
-- **2024/10/08**: F5-TTS & E2 TTS base models on [🤗 Hugging Face](https://huggingface.co/SWivid/F5-TTS), [🤖 Model Scope](https://www.modelscope.cn/models/SWivid/F5-TTS_Emilia-ZH-EN), [🟣 Wisemodel](https://wisemodel.cn/models/SJTU_X-LANCE/F5-TTS_Emilia-ZH-EN).
+> For upstream F5-TTS documentation, English/Chinese usage, and deployment runtimes, refer
+> to [SWivid/F5-TTS](https://github.com/SWivid/F5-TTS).
+
+## Method & Architecture
+
+Adapting a zero-shot TTS model to a new language with limited speaker diversity (the
+Romanian SWARA corpus contains ~21 hours from only 17 speakers) presents a core
+**pronunciation vs. voice-cloning trade-off**: fine-tuning the entire backbone yields
+cleaner native pronunciation, but overfits to the small speaker set, degrades zero-shot
+speaker similarity, and causes catastrophic forgetting of the model's original languages.
+
+**F5-TTS-RO intentionally trades off some pronunciation accuracy in favor of preserving
+zero-shot voice cloning and original language capabilities.** All pretrained F5-TTS
+weights (~335M parameters) remain completely frozen; only a lightweight **~5.53M-parameter
+input-level adapter** (`LanguageModule`, ~1.6% of total parameters) is trained on the text
+input side:
+
+```
+ŷ = TTS( ConvNeXt( E_R(x) ) )
+```
+
+### Where the Language Adapter Lives
+
+The adapter is implemented in **`src/f5_tts/model/backbones/ro_dit.py`** as
+`LanguageModule` inside the `RoDiT(DiT)` backbone subclass (leaving upstream
+`src/f5_tts/model/backbones/dit.py` untouched). It sits **directly in front of the frozen
+F5-TTS text encoder**, replacing the raw character embedding lookup for Romanian tokens
+before they enter the frozen `TextEmbedding` ConvNeXt stack and `DiT` transformer blocks:
+
+```text
+Input characters x
+  ├── Romanian spans (default) ──▶ [TRAINABLE] RoDiT.language_module (~5.53M params)
+  │                                  • language_module.text_embed   (Embedding, vocab+1 × 512)
+  │                                  • language_module.text_blocks  (4× ConvNeXtV2Block, dim 512)
+  │                                                │
+  └── English spans (~...~)    ──▶ [FROZEN]    TextEmbedding.text_embed (base F5-TTS E_TTS)
+                                                   │
+                                                   ▼  (positional merge in RoDiT._embed_text)
+                                   [FROZEN]    TextEmbedding (sinusoidal pos emb + 4× ConvNeXtV2)
+                                                   │
+                                                   ▼
+                                   [FROZEN]    InputEmbedding + 22× DiTBlock + output head ──▶ Mel
+```
+
+Specifically:
+- **`LanguageModule`** (`src/f5_tts/model/backbones/ro_dit.py`, checkpoint keys
+  `transformer.language_module.text_embed.*` and `transformer.language_module.text_blocks.*`):
+  - `text_embed`: trainable Romanian character embedding matrix initialized in-place from
+    the frozen F5-TTS embedding (`RoDiT.init_adapter_embeddings()`).
+  - `text_blocks`: 4× 1D `ConvNeXtV2Block` layers (`dim=512`, `intermediate_dim=1024`)
+    acting as a continuous **"soft" letter-to-sound layer** that maps Romanian character
+    sequences into the representation space expected by the frozen F5-TTS encoder.
+- **Injection point**: `RoDiT._embed_text()` strips `~` code-switch markers, routes
+  Romanian spans (region `0`) through `self.language_module` and English spans (region `1`,
+  inside `~...~`) through the frozen `self.text_embed.text_embed`, merges them with
+  `torch.where`, and feeds the merged sequence into the frozen sinusoidal positional
+  encoding and 4 frozen `TextEmbedding.text_blocks`.
+- **Freezing enforcement**: `RoDiT.freeze_backbone()` and `LanguageAdapterTrainer`
+  (`src/f5_tts/model/language_trainer.py`) set `requires_grad = False` on the entire
+  base F5-TTS model and keep only `transformer.language_module.*` trainable (applied
+  consistently across `run_training.sh`, `finetune_cli.py`, and `train.py`).
+
+### Pronunciation vs. Voice-Cloning Trade-off (Paper Results)
+
+Evaluated on 1,000 Romanian utterances from **Common Voice 22.0** (Whisper-medium-Romanian
+for WER/MER/WIL/WIP and TitaNet-L cosine similarity for speaker cloning):
+
+| System | WER (↓) | MER (↓) | WIL (↓) | WIP (↑) | Speaker Sim. (TitaNet-L, ↑) |
+|---|---:|---:|---:|---:|---:|
+| MMS-TTS-RON | 5.77% | 5.63% | 9.52% | 90.48% | N/A |
+| **F5-TTS-RO (input adapter, frozen base)** | **5.27%** | **5.15%** | **8.23%** | **91.77%** | **0.9013 ± 0.0319** |
+| F5-TTS (full fine-tune) | 3.62% | 3.52% | 5.39% | 96.92% | 0.7946 ± 0.0578 |
+
+Key takeaways from the paper's objective and subjective evaluations (20 native listeners):
+- **Strong voice cloning**: freezing the acoustic backbone preserves speaker timbre and
+  speaking style (`0.9013` mean TitaNet-L similarity vs. `0.7946` for full fine-tuning;
+  listeners frequently struggled to distinguish synthesized voices from the real speaker).
+- **Pronunciation trade-off**: F5-TTS-RO outperforms MMS-TTS-RON on WER (`5.27%` vs.
+  `5.77%`), but trails full fine-tuning (`3.62%`) and exhibits an occasional residual
+  English accent on Romanian words because the frozen backbone was never directly trained
+  on Romanian phonology and the small input adapter cannot express every phonetic nuance
+  alone. If maximum native pronunciation accuracy matters more than preserving zero-shot
+  voice cloning across unseen speakers, full fine-tuning is preferable; if zero-shot voice
+  cloning and multilingual retention are the priority, the input adapter gives a much
+  better balance.
+- **Zero-shot code-switching**: keeping the base embedding matrix frozen enables
+  Romanian–English code-switching within the same utterance via `~...~` without any
+  bilingual training data, though transitions remain limited since the two embedding spaces
+  are not explicitly aligned during training.
 
 ## Installation
 
-### Create a separate environment if needed
-
 ```bash
-# Create a python 3.10 conda env (you could also use virtualenv)
-conda create -n f5-tts python=3.10
-conda activate f5-tts
+conda create -n f5-tts-ro python=3.10
+conda activate f5-tts-ro
+
+# Install PyTorch matching your CUDA / device setup, e.g.:
+pip install torch==2.4.0+cu124 torchaudio==2.4.0+cu124 --extra-index-url https://download.pytorch.org/whl/cu124
+
+# Editable install
+pip install -e .
 ```
-
-### Install PyTorch with matched device
-
-<details>
-<summary>NVIDIA GPU</summary>
-
-> ```bash
-> # Install pytorch with your CUDA version, e.g.
-> pip install torch==2.4.0+cu124 torchaudio==2.4.0+cu124 --extra-index-url https://download.pytorch.org/whl/cu124
-> ```
-
-</details>
-
-<details>
-<summary>AMD GPU</summary>
-
-> ```bash
-> # Install pytorch with your ROCm version (Linux only), e.g.
-> pip install torch==2.5.1+rocm6.2 torchaudio==2.5.1+rocm6.2 --extra-index-url https://download.pytorch.org/whl/rocm6.2
-> ```
-
-</details>
-
-<details>
-<summary>Intel GPU</summary>
-
-> ```bash
-> # Install pytorch with your XPU version, e.g.
-> # Intel® Deep Learning Essentials or Intel® oneAPI Base Toolkit must be installed
-> pip install torch torchaudio --index-url https://download.pytorch.org/whl/test/xpu
-> 
-> # Intel GPU support is also available through IPEX (Intel® Extension for PyTorch)
-> # IPEX does not require the Intel® Deep Learning Essentials or Intel® oneAPI Base Toolkit
-> # See: https://pytorch-extension.intel.com/installation?request=platform
-> ```
-
-</details>
-
-<details>
-<summary>Apple Silicon</summary>
-
-> ```bash
-> # Install the stable pytorch, e.g.
-> pip install torch torchaudio
-> ```
-
-</details>
-
-### Then you can choose one from below:
-
-> ### 1. As a pip package (if just for inference)
-> 
-> ```bash
-> pip install f5-tts
-> ```
-> 
-> ### 2. Local editable (if also do training, finetuning)
-> 
-> ```bash
-> git clone https://github.com/SWivid/F5-TTS.git
-> cd F5-TTS
-> # git submodule update --init --recursive  # (optional, if use bigvgan as vocoder)
-> pip install -e .
-> ```
-
-### Docker usage also available
-```bash
-# Build from Dockerfile
-docker build -t f5tts:v1 .
-
-# Run from GitHub Container Registry
-docker container run --rm -it --gpus=all --mount 'type=volume,source=f5-tts,target=/root/.cache/huggingface/hub/' -p 7860:7860 ghcr.io/swivid/f5-tts:main
-
-# Quickstart if you want to just run the web interface (not CLI)
-docker container run --rm -it --gpus=all --mount 'type=volume,source=f5-tts,target=/root/.cache/huggingface/hub/' -p 7860:7860 ghcr.io/swivid/f5-tts:main f5-tts_infer-gradio --host 0.0.0.0
-```
-
-### Runtime
-
-Deployment solution with Triton and TensorRT-LLM.
-
-#### Benchmark Results
-Decoding on a single L20 GPU, using 26 different prompt_audio & target_text pairs, 16 NFE.
-
-| Model               | Concurrency    | Avg Latency | RTF    | Mode            |
-|---------------------|----------------|-------------|--------|-----------------|
-| F5-TTS Base (Vocos) | 2              | 253 ms      | 0.0394 | Client-Server   |
-| F5-TTS Base (Vocos) | 1 (Batch_size) | -           | 0.0402 | Offline TRT-LLM |
-| F5-TTS Base (Vocos) | 1 (Batch_size) | -           | 0.1467 | Offline Pytorch |
-
-See [detailed instructions](src/f5_tts/runtime/triton_trtllm/README.md) for more information.
-
 
 ## Inference
 
-- In order to achieve desired performance, take a moment to read [detailed guidance](src/f5_tts/infer).
-- By properly searching the keywords of problem encountered, [issues](https://github.com/SWivid/F5-TTS/issues?q=is%3Aissue) are very helpful.
+### Command Line (`f5-tts_infer-cli`)
 
-### 1. Gradio App
+#### 1. Default Romanian checkpoint
 
-Currently supported features:
-
-- Basic TTS with Chunk Inference
-- Multi-Style / Multi-Speaker Generation
-- Voice Chat powered by Qwen2.5-3B-Instruct
-- [Custom inference with more language support](src/f5_tts/infer/SHARED.md)
+Uses `ckpts/ro_tts_lang_mod/model_last.pt` (or automatically overlays
+`ckpts/ro_tts_lang_mod/adapter_last.safetensors` onto the base F5-TTS weights if only the
+adapter file is present) and `data/ro_tts_pinyin/vocab.txt`:
 
 ```bash
-# Launch a Gradio app (web interface)
-f5-tts_infer-gradio
-
-# Specify the port/host
-f5-tts_infer-gradio --port 7860 --host 0.0.0.0
-
-# Launch a share link
-f5-tts_infer-gradio --share
+f5-tts_infer-cli \
+    --model ROTTS_v1_Base \
+    --no_ema \
+    --ref_audio "reference.wav" \
+    --ref_text "Transcrierea audio de referință." \
+    --gen_text "Bună ziua! Acesta este un test cu ~code switching~ în engleză." \
+    --output_dir outputs \
+    --output_file out.wav
 ```
 
-<details>
-<summary>NVIDIA device docker compose file example</summary>
+- `--no_ema` loads `model_state_dict` directly (recommended for Ro-F5TTS checkpoints; omit
+  it to load `ema_model_state_dict` instead).
+- Plain Romanian text requires no special tokens; wrap English spans in `~...~` for
+  code-switching.
+- Pass `--ref_text ""` to transcribe `--ref_audio` automatically with Whisper.
 
-```yaml
-services:
-  f5-tts:
-    image: ghcr.io/swivid/f5-tts:main
-    ports:
-      - "7860:7860"
-    environment:
-      GRADIO_SERVER_PORT: 7860
-    entrypoint: ["f5-tts_infer-gradio", "--port", "7860", "--host", "0.0.0.0"]
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-
-volumes:
-  f5-tts:
-    driver: local
-```
-
-</details>
-
-### 2. CLI Inference
+#### 2. Custom or legacy checkpoint
 
 ```bash
-# Run with flags
-# Leave --ref_text "" will have ASR model transcribe (extra GPU memory usage)
-f5-tts_infer-cli --model F5TTS_v1_Base \
---ref_audio "provide_prompt_wav_path_here.wav" \
---ref_text "The content, subtitle or transcription of reference audio." \
---gen_text "Some text you want TTS model generate for you."
-
-# Run with default setting. src/f5_tts/infer/examples/basic/basic.toml
-f5-tts_infer-cli
-# Or with your own .toml file
-f5-tts_infer-cli -c custom.toml
-
-# Multi voice. See src/f5_tts/infer/README.md
-f5-tts_infer-cli -c src/f5_tts/infer/examples/multi/story.toml
+f5-tts_infer-cli \
+    --model ROTTS_v1_Base \
+    --ckpt_file path/to/checkpoint.pt \
+    --vocab_file data/ro_tts_pinyin/vocab.txt \
+    --no_ema \
+    --ref_audio "reference.wav" \
+    --ref_text "Transcrierea audio de referință." \
+    --gen_text "Text de sintetizat în limba română."
 ```
 
+- Unexpected keys from older experimental checkpoints are ignored with a warning, while
+  missing required weights still fail loudly.
+
+#### 3. Adapter-only checkpoint
+
+Overlay a lightweight `adapter_*.safetensors` file (local path or `hf://...`) directly
+onto the pretrained `SWivid/F5-TTS` base weights:
+
+```bash
+f5-tts_infer-cli \
+    --model ROTTS_v1_Base \
+    --adapter_ckpt ckpts/ro_tts_lang_mod/adapter_last.safetensors \
+    --ref_audio "reference.wav" \
+    --ref_text "Transcrierea audio de referință." \
+    --gen_text "Bună ziua!"
+```
+
+### Python API
+
+```python
+from f5_tts.api import F5TTS
+
+tts = F5TTS(
+    model="ROTTS_v1_Base",
+    ckpt_file="ckpts/ro_tts_lang_mod/model_last.pt",  # or adapter_last.safetensors
+    vocab_file="data/ro_tts_pinyin/vocab.txt",
+    use_ema=False,
+)
+wav, sr, spec = tts.infer(
+    ref_file="reference.wav",
+    ref_text="Transcrierea audio de referință.",
+    gen_text="Bună ziua! Test de ~code switching~.",
+    file_wave="out.wav",
+)
+```
+
+### Gradio Web UI
+
+```bash
+f5-tts_infer-gradio --port 7860
+```
+
+Select **Ro-F5TTS** to synthesize Romanian (and `~...~` code-switched text), or use
+**Custom** to load any local or `hf://` full or adapter-only checkpoint.
 
 ## Training
 
-### 1. With Hugging Face Accelerate
+The paper trains the adapter on the Romanian **SWARA** corpus (~21 h, 17 speakers),
+prepared under `data/ro_tts_pinyin/` using `src/f5_tts/train/datasets/prepare_csv_wavs.py`
+(`pinyin` tokenizer, which preserves Romanian diacritics unchanged) and its `vocab.txt`.
 
-Refer to [training & finetuning guidance](src/f5_tts/train) for best practice.
+Paper hyperparameters (Table 1):
 
-### 2. With Gradio App
+| Hyperparameter | Value |
+|---|---|
+| Learning rate | `1e-4` |
+| Batch size | `16384` audio frames (`max_samples = 128`) |
+| Warmup updates | `50` |
+| Total updates | `40500` |
+| Hardware | 1× NVIDIA A100 (~12 h) |
 
-```bash
-# Quick start with Gradio web interface
-f5-tts_finetune-gradio
-```
-
-Read [training & finetuning guidance](src/f5_tts/train) for more instructions.
-
-
-## [Evaluation](src/f5_tts/eval)
-
-
-## Development
-
-Use pre-commit to ensure code quality (will run linters and formatters automatically):
+Launch training with `run_training.sh` (authenticate with `wandb login` / `WANDB_API_KEY`,
+or pass `--logger None` to disable W&B):
 
 ```bash
-pip install pre-commit
-pre-commit install
+./run_training.sh
 ```
 
-When making a pull request, before each commit, run: 
-
-```bash
-pre-commit run --all-files
-```
-
-Note: Some model components have linting exceptions for E722 to accommodate tensor notation.
-
-
-## Acknowledgements
-
-- [E2-TTS](https://arxiv.org/abs/2406.18009) brilliant work, simple and effective
-- [Emilia](https://arxiv.org/abs/2407.05361), [WenetSpeech4TTS](https://arxiv.org/abs/2406.05763), [LibriTTS](https://arxiv.org/abs/1904.02882), [LJSpeech](https://keithito.com/LJ-Speech-Dataset/) valuable datasets
-- [lucidrains](https://github.com/lucidrains) initial CFM structure with also [bfs18](https://github.com/bfs18) for discussion
-- [SD3](https://arxiv.org/abs/2403.03206) & [Hugging Face diffusers](https://github.com/huggingface/diffusers) DiT and MMDiT code structure
-- [torchdiffeq](https://github.com/rtqichen/torchdiffeq) as ODE solver, [Vocos](https://huggingface.co/charactr/vocos-mel-24khz) and [BigVGAN](https://github.com/NVIDIA/BigVGAN) as vocoder
-- [FunASR](https://github.com/modelscope/FunASR), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [UniSpeech](https://github.com/microsoft/UniSpeech), [SpeechMOS](https://github.com/tarepan/SpeechMOS) for evaluation tools
-- [ctc-forced-aligner](https://github.com/MahmoudAshraf97/ctc-forced-aligner) for speech edit test
-- [mrfakename](https://x.com/realmrfakename) huggingface space demo ~
-- [f5-tts-mlx](https://github.com/lucasnewman/f5-tts-mlx/tree/main) Implementation with MLX framework by [Lucas Newman](https://github.com/lucasnewman)
-- [F5-TTS-ONNX](https://github.com/DakeQQ/F5-TTS-ONNX) ONNX Runtime version by [DakeQQ](https://github.com/DakeQQ)
-- [Yuekai Zhang](https://github.com/yuekaizhang) Triton and TensorRT-LLM support ~
+`run_training.sh` runs `finetune_cli.py --exp_name ROTTS_v1_Base --finetune ...`, which
+automatically fetches the frozen pretrained `F5TTS_v1_Base` backbone from Hugging Face
+(override with `--pretrain <path>`), trains only `transformer.language_module`, and writes
+both full resumable checkpoints (`ckpts/ro_tts_lang_mod/model_last.pt`) and lightweight
+adapter-only weights (`ckpts/ro_tts_lang_mod/adapter_last.safetensors`).
 
 ## Citation
-If our work and codebase is useful for you, please cite as:
-```
-@article{chen-etal-2024-f5tts,
-      title={F5-TTS: A Fairytaler that Fakes Fluent and Faithful Speech with Flow Matching}, 
-      author={Yushen Chen and Zhikang Niu and Ziyang Ma and Keqi Deng and Chunhui Wang and Jian Zhao and Kai Yu and Xie Chen},
-      journal={arXiv preprint arXiv:2410.06885},
-      year={2024},
+
+If you use this code or method in your research, please cite our paper:
+
+```bibtex
+@inproceedings{chivereanu-boros-2025-f5tts-ro,
+  title     = {{F5-TTS-Ro}: Extending {F5-TTS} to {Romanian} {TTS} via Lightweight Input Adaptation},
+  author    = {Chivereanu, Radu-Gabriel and Boro{\c{s}}, Tiberiu},
+  booktitle = {Proceedings of the 20th International Conference on Linguistic Resources and Tools for Natural Language Processing (ConsILR-2025)},
+  year      = {2025},
+  address   = {Bucharest, Romania},
+  doi       = {10.47743/ConsILR2025.04},
+  url       = {https://doi.org/10.47743/ConsILR2025.04}
 }
 ```
-## License
 
-Our code is released under MIT License. The pre-trained models are licensed under the CC-BY-NC license due to the training data Emilia, which is an in-the-wild dataset. Sorry for any inconvenience this may cause.
+Preprint version:
+
+```bibtex
+@misc{chivereanu2025f5ttsro,
+  title         = {{F5-TTS-RO}: Extending {F5-TTS} to {Romanian} {TTS} via Lightweight Input Adaptation},
+  author        = {Chivereanu, Radu-Gabriel and Boro{\c{s}}, Tiberiu},
+  year          = {2025},
+  eprint        = {2512.12297},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  doi           = {10.48550/arXiv.2512.12297}
+}
+```
+
+Please also cite the base **F5-TTS** model that this repository builds upon:
+
+```bibtex
+@inproceedings{chen-etal-2025-f5,
+  title     = {{F5-TTS}: A Fairytaler that Fakes Fluent and Faithful Speech with Flow Matching},
+  author    = {Chen, Yushen and Niu, Zhikang and Ma, Ziyang and Deng, Keqi and Wang, Chunhui and Zhao, Jian and Yu, Kai and Chen, Xie},
+  booktitle = {Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)},
+  year      = {2025},
+  pages     = {6255--6271},
+  address   = {Vienna, Austria},
+  publisher = {Association for Computational Linguistics},
+  doi       = {10.18653/v1/2025.acl-long.313}
+}
+```
+
+## License & Attribution
+
+- **Code ([`LICENSE`](LICENSE))**: Released under the **MIT License**. This repository is
+  derived from [SWivid/F5-TTS](https://github.com/SWivid/F5-TTS) (Copyright © 2024 Yushen
+  CHEN, MIT License), whose original copyright and permission notices are preserved in
+  [`LICENSE`](LICENSE). F5-TTS-RO extensions are Copyright © 2025 Radu-Gabriel Chivereanu
+  and Tiberiu Boroș.
+- **Pretrained F5-TTS Base Weights**: The pretrained `SWivid/F5-TTS` checkpoints are
+  licensed under **CC-BY-NC** (non-commercial) due to their Emilia training dataset. Full
+  checkpoints (`model_*.pt`) contain the frozen base weights and are therefore subject to
+  the same CC-BY-NC terms; adapter-only weights (`adapter_*.safetensors`) do not
+  redistribute the base weights, though inference still requires the CC-BY-NC base model.
+- **Datasets**: The SWARA Speech Corpus (Stan et al., 2017) and Mozilla Common Voice 22.0
+  (Ardila et al., 2020) are not redistributed here and remain governed by their respective
+  licenses.

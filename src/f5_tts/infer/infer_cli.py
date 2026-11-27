@@ -45,14 +45,13 @@ parser.add_argument(
     help="The configuration file, default see infer/examples/basic/basic.toml",
 )
 
-
 # Note. Not to provide default value here in order to read default from config file
 
 parser.add_argument(
     "-m",
     "--model",
     type=str,
-    help="The model name: F5TTS_v1_Base | F5TTS_Base | E2TTS_Base | etc.",
+    help="The model name: ROTTS_v1_Base | ROTTS_Small | F5TTS_v1_Base | F5TTS_Base | E2TTS_Base | etc.",
 )
 parser.add_argument(
     "-mc",
@@ -64,7 +63,13 @@ parser.add_argument(
     "-p",
     "--ckpt_file",
     type=str,
-    help="The path to model checkpoint .pt, leave blank to use default",
+    help="The path to model checkpoint (.pt/.safetensors), leave blank to use default",
+)
+parser.add_argument(
+    "-a",
+    "--adapter_ckpt",
+    type=str,
+    help="Optional path to an adapter-only checkpoint (.safetensors/.pt) overlaid on top of the base model",
 )
 parser.add_argument(
     "-v",
@@ -170,22 +175,26 @@ parser.add_argument(
     help=f"Fix the total duration (ref and gen audios) in seconds, default {fix_duration}",
 )
 parser.add_argument(
+    "--no_ema",
+    action="store_true",
+    help="Load model_state_dict instead of ema_model_state_dict (useful for legacy or early checkpoints)",
+)
+parser.add_argument(
     "--device",
     type=str,
     help="Specify the device to run on",
 )
 args = parser.parse_args()
 
-
 # config file
 
 config = tomli.load(open(args.config, "rb"))
-
 
 # command-line interface parameters
 
 model = args.model or config.get("model", "F5TTS_v1_Base")
 ckpt_file = args.ckpt_file or config.get("ckpt_file", "")
+adapter_ckpt = args.adapter_ckpt or config.get("adapter_ckpt", "")
 vocab_file = args.vocab_file or config.get("vocab_file", "")
 
 ref_audio = args.ref_audio or config.get("ref_audio", "infer/examples/basic/basic_ref_en.wav")
@@ -222,7 +231,6 @@ speed = args.speed or config.get("speed", speed)
 fix_duration = args.fix_duration or config.get("fix_duration", fix_duration)
 device = args.device or config.get("device", device)
 
-
 # patches for pip pkg user
 if "infer/examples/" in ref_audio:
     ref_audio = str(files("f5_tts").joinpath(f"{ref_audio}"))
@@ -234,12 +242,10 @@ if "voices" in config:
         if "infer/examples/" in voice_ref_audio:
             config["voices"][voice]["ref_audio"] = str(files("f5_tts").joinpath(f"{voice_ref_audio}"))
 
-
 # ignore gen_text if gen_file provided
 
 if gen_file:
     gen_text = codecs.open(gen_file, "r", "utf-8").read()
-
 
 # output path
 
@@ -249,7 +255,6 @@ if save_chunk:
     output_chunk_dir = os.path.join(output_dir, f"{Path(output_file).stem}_chunks")
     if not os.path.exists(output_chunk_dir):
         os.makedirs(output_chunk_dir)
-
 
 # load vocoder
 
@@ -261,7 +266,6 @@ elif vocoder_name == "bigvgan":
 vocoder = load_vocoder(
     vocoder_name=vocoder_name, is_local=load_vocoder_from_local, local_path=vocoder_local_path, device=device
 )
-
 
 # load TTS model
 
@@ -287,12 +291,45 @@ elif model == "E2TTS_Base":
     repo_name = "E2-TTS"
     ckpt_step = 1200000
 
-if not ckpt_file:
+if model.startswith("ROTTS_"):
+    if not vocab_file:
+        ro_vocab = str(files("f5_tts").joinpath("../../data/ro_tts_pinyin/vocab.txt"))
+        vocab_file = (
+            ro_vocab
+            if os.path.isfile(ro_vocab)
+            else str(files("f5_tts").joinpath("../../data/Emilia_ZH_EN_pinyin/vocab.txt"))
+        )
+    if adapter_ckpt and not ckpt_file:
+        ckpt_file = str(cached_path(f"hf://SWivid/{repo_name}/F5TTS_v1_Base/model_{ckpt_step}.{ckpt_type}"))
+    elif not ckpt_file:
+        default_full = str(files("f5_tts").joinpath("../../ckpts/ro_tts_lang_mod/model_last.pt"))
+        default_adapter = str(files("f5_tts").joinpath("../../ckpts/ro_tts_lang_mod/adapter_last.safetensors"))
+        if os.path.isfile(default_full):
+            ckpt_file = default_full
+        elif os.path.isfile(default_adapter):
+            ckpt_file = str(cached_path(f"hf://SWivid/{repo_name}/F5TTS_v1_Base/model_{ckpt_step}.{ckpt_type}"))
+            adapter_ckpt = default_adapter
+        else:
+            ckpt_file = default_full
+elif not ckpt_file:
     ckpt_file = str(cached_path(f"hf://SWivid/{repo_name}/{model}/model_{ckpt_step}.{ckpt_type}"))
 
+if ckpt_file.startswith("hf://"):
+    ckpt_file = str(cached_path(ckpt_file))
+if adapter_ckpt.startswith("hf://"):
+    adapter_ckpt = str(cached_path(adapter_ckpt))
+
 print(f"Using {model}...")
+use_ema = not args.no_ema and config.get("use_ema", True)
 ema_model = load_model(
-    model_cls, model_arc, ckpt_file, mel_spec_type=vocoder_name, vocab_file=vocab_file, device=device
+    model_cls,
+    model_arc,
+    ckpt_file,
+    mel_spec_type=vocoder_name,
+    vocab_file=vocab_file,
+    use_ema=use_ema,
+    device=device,
+    adapter_ckpt_path=adapter_ckpt,
 )
 
 

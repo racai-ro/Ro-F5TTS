@@ -36,6 +36,7 @@ def gpu_decorator(func):
 
 
 from f5_tts.infer.utils_infer import (
+    checkpoint_has_language_adapter,
     infer_process,
     load_model,
     load_vocoder,
@@ -44,17 +45,42 @@ from f5_tts.infer.utils_infer import (
     save_spectrogram,
     tempfile_kwargs,
 )
-from f5_tts.model import DiT, UNetT
+from f5_tts.model import DiT, RoDiT, UNetT
 
 
-DEFAULT_TTS_MODEL = "F5-TTS_v1"
-tts_model_choice = DEFAULT_TTS_MODEL
+RO_TTS_MODEL = "Ro-F5TTS"
+BASE_TTS_MODEL = "F5-TTS_v1"
 
-DEFAULT_TTS_MODEL_CFG = [
+F5TTS_MODEL_CFG = [
     "hf://SWivid/F5-TTS/F5TTS_v1_Base/model_1250000.safetensors",
     "hf://SWivid/F5-TTS/F5TTS_v1_Base/vocab.txt",
     json.dumps(dict(dim=1024, depth=22, heads=16, ff_mult=2, text_dim=512, conv_layers=4)),
 ]
+
+_RO_FULL_CKPT = str(files("f5_tts").joinpath("../../ckpts/ro_tts_lang_mod/model_last.pt"))
+_RO_ADAPTER_CKPT = str(files("f5_tts").joinpath("../../ckpts/ro_tts_lang_mod/adapter_last.safetensors"))
+_RO_VOCAB_CANDIDATE = str(files("f5_tts").joinpath("../../data/ro_tts_pinyin/vocab.txt"))
+_RO_VOCAB = (
+    _RO_VOCAB_CANDIDATE
+    if os.path.isfile(_RO_VOCAB_CANDIDATE)
+    else str(files("f5_tts").joinpath("../../data/Emilia_ZH_EN_pinyin/vocab.txt"))
+)
+_RO_DEFAULT_CKPT = (
+    _RO_FULL_CKPT
+    if os.path.isfile(_RO_FULL_CKPT)
+    else (_RO_ADAPTER_CKPT if os.path.isfile(_RO_ADAPTER_CKPT) else _RO_FULL_CKPT)
+)
+
+RO_TTS_MODEL_CFG = [
+    _RO_DEFAULT_CKPT,
+    _RO_VOCAB,
+    json.dumps(dict(backbone="RoDiT", dim=1024, depth=22, heads=16, ff_mult=2, text_dim=512, conv_layers=4)),
+]
+
+_HAS_LOCAL_RO_CKPT = os.path.isfile(_RO_DEFAULT_CKPT)
+DEFAULT_TTS_MODEL = RO_TTS_MODEL if _HAS_LOCAL_RO_CKPT else BASE_TTS_MODEL
+DEFAULT_TTS_MODEL_CFG = RO_TTS_MODEL_CFG if _HAS_LOCAL_RO_CKPT else F5TTS_MODEL_CFG
+tts_model_choice = DEFAULT_TTS_MODEL
 
 
 # load models
@@ -62,9 +88,18 @@ DEFAULT_TTS_MODEL_CFG = [
 vocoder = load_vocoder()
 
 
+def load_rof5tts():
+    ckpt_path = RO_TTS_MODEL_CFG[0]
+    if ckpt_path.startswith("hf://"):
+        ckpt_path = str(cached_path(ckpt_path))
+    model_cfg = json.loads(RO_TTS_MODEL_CFG[2])
+    model_cfg.pop("backbone", None)
+    return load_model(RoDiT, model_cfg, ckpt_path, vocab_file=RO_TTS_MODEL_CFG[1])
+
+
 def load_f5tts():
-    ckpt_path = str(cached_path(DEFAULT_TTS_MODEL_CFG[0]))
-    F5TTS_model_cfg = json.loads(DEFAULT_TTS_MODEL_CFG[2])
+    ckpt_path = str(cached_path(F5TTS_MODEL_CFG[0]))
+    F5TTS_model_cfg = json.loads(F5TTS_MODEL_CFG[2])
     return load_model(DiT, F5TTS_model_cfg, ckpt_path)
 
 
@@ -81,13 +116,27 @@ def load_custom(ckpt_path: str, vocab_path="", model_cfg=None):
     if vocab_path.startswith("hf://"):
         vocab_path = str(cached_path(vocab_path))
     if model_cfg is None:
-        model_cfg = json.loads(DEFAULT_TTS_MODEL_CFG[2])
+        model_cfg = json.loads(F5TTS_MODEL_CFG[2])
     elif isinstance(model_cfg, str):
         model_cfg = json.loads(model_cfg)
-    return load_model(DiT, model_cfg, ckpt_path, vocab_file=vocab_path)
+    else:
+        model_cfg = dict(model_cfg)
+
+    backbone_name = model_cfg.pop("backbone", None)
+    if backbone_name == "RoDiT":
+        model_cls = RoDiT
+    elif backbone_name == "UNetT":
+        model_cls = UNetT
+    elif backbone_name == "DiT":
+        model_cls = DiT
+    else:
+        model_cls = RoDiT if checkpoint_has_language_adapter(ckpt_path) else DiT
+
+    return load_model(model_cls, model_cfg, ckpt_path, vocab_file=vocab_path)
 
 
-F5TTS_ema_model = load_f5tts()
+RoF5TTS_ema_model = load_rof5tts() if _HAS_LOCAL_RO_CKPT else None
+F5TTS_ema_model = load_f5tts() if (not _HAS_LOCAL_RO_CKPT or USING_SPACES) else None
 E2TTS_ema_model = load_e2tts() if USING_SPACES else None
 custom_ema_model, pre_custom_path = None, ""
 
@@ -159,7 +208,17 @@ def infer(
 
     ref_audio, ref_text = preprocess_ref_audio_text(ref_audio_orig, ref_text, show_info=show_info)
 
-    if model == DEFAULT_TTS_MODEL:
+    if model == RO_TTS_MODEL:
+        global RoF5TTS_ema_model
+        if RoF5TTS_ema_model is None:
+            show_info("Loading Ro-F5TTS model...")
+            RoF5TTS_ema_model = load_rof5tts()
+        ema_model = RoF5TTS_ema_model
+    elif model == BASE_TTS_MODEL:
+        global F5TTS_ema_model
+        if F5TTS_ema_model is None:
+            show_info("Loading F5-TTS_v1 model...")
+            F5TTS_ema_model = load_f5tts()
         ema_model = F5TTS_ema_model
     elif model == "E2-TTS":
         global E2TTS_ema_model
@@ -947,10 +1006,9 @@ with gr.Blocks() as app:
 
 This is {"a local web UI for [F5 TTS](https://github.com/SWivid/F5-TTS)" if not USING_SPACES else "an online demo for [F5-TTS](https://github.com/SWivid/F5-TTS)"} with advanced batch processing support. This app supports the following TTS models:
 
-* [F5-TTS](https://arxiv.org/abs/2410.06885) (A Fairytaler that Fakes Fluent and Faithful Speech with Flow Matching)
+* [Ro-F5TTS](https://arxiv.org/abs/2512.12297) (Romanian TTS + code-switching via lightweight input adapter)
+* [F5-TTS](https://arxiv.org/abs/2410.06885) (English and Chinese base model)
 * [E2 TTS](https://arxiv.org/abs/2406.18009) (Embarrassingly Easy Fully Non-Autoregressive Zero-Shot TTS)
-
-The checkpoints currently support English and Chinese.
 
 If you're having issues, try converting your reference audio to WAV or MP3, clipping it to 12s with  ✂  in the bottom right corner (otherwise might have non-optimal auto-trimmed result).
 
@@ -994,21 +1052,25 @@ If you're having issues, try converting your reference audio to WAV or MP3, clip
     with gr.Row():
         if not USING_SPACES:
             choose_tts_model = gr.Radio(
-                choices=[DEFAULT_TTS_MODEL, "E2-TTS", "Custom"], label="Choose TTS Model", value=DEFAULT_TTS_MODEL
+                choices=[RO_TTS_MODEL, BASE_TTS_MODEL, "E2-TTS", "Custom"],
+                label="Choose TTS Model",
+                value=DEFAULT_TTS_MODEL,
             )
         else:
             choose_tts_model = gr.Radio(
-                choices=[DEFAULT_TTS_MODEL, "E2-TTS"], label="Choose TTS Model", value=DEFAULT_TTS_MODEL
+                choices=[RO_TTS_MODEL, BASE_TTS_MODEL, "E2-TTS"],
+                label="Choose TTS Model",
+                value=DEFAULT_TTS_MODEL,
             )
         custom_ckpt_path = gr.Dropdown(
-            choices=[DEFAULT_TTS_MODEL_CFG[0]],
+            choices=[RO_TTS_MODEL_CFG[0], F5TTS_MODEL_CFG[0]],
             value=load_last_used_custom()[0],
             allow_custom_value=True,
-            label="Model: local_path | hf://user_id/repo_id/model_ckpt",
+            label="Model (full or adapter-only): local_path | hf://user_id/repo_id/model_ckpt",
             visible=False,
         )
         custom_vocab_path = gr.Dropdown(
-            choices=[DEFAULT_TTS_MODEL_CFG[1]],
+            choices=[RO_TTS_MODEL_CFG[1], F5TTS_MODEL_CFG[1]],
             value=load_last_used_custom()[1],
             allow_custom_value=True,
             label="Vocab: local_path | hf://user_id/repo_id/vocab_file",
@@ -1016,7 +1078,8 @@ If you're having issues, try converting your reference audio to WAV or MP3, clip
         )
         custom_model_cfg = gr.Dropdown(
             choices=[
-                DEFAULT_TTS_MODEL_CFG[2],
+                RO_TTS_MODEL_CFG[2],
+                F5TTS_MODEL_CFG[2],
                 json.dumps(
                     dict(
                         dim=1024,

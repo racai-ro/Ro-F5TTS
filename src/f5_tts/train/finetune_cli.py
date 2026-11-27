@@ -5,8 +5,9 @@ from importlib.resources import files
 
 from cached_path import cached_path
 
-from f5_tts.model import CFM, DiT, Trainer, UNetT
+from f5_tts.model import CFM, DiT, RoDiT, Trainer, UNetT
 from f5_tts.model.dataset import load_dataset
+from f5_tts.model.language_trainer import LanguageAdapterTrainer
 from f5_tts.model.utils import get_tokenizer
 
 
@@ -26,11 +27,11 @@ def parse_args():
     parser.add_argument(
         "--exp_name",
         type=str,
-        default="F5TTS_v1_Base",
-        choices=["F5TTS_v1_Base", "F5TTS_Base", "E2TTS_Base"],
+        default="ROTTS_v1_Base",
+        choices=["ROTTS_v1_Base", "ROTTS_Small", "F5TTS_v1_Base", "F5TTS_Base", "E2TTS_Base"],
         help="Experiment name",
     )
-    parser.add_argument("--dataset_name", type=str, default="Emilia_ZH_EN", help="Name of the dataset to use")
+    parser.add_argument("--dataset_name", type=str, default="ro_tts", help="Name of the dataset to use")
     parser.add_argument("--learning_rate", type=float, default=1e-5, help="Learning rate for training")
     parser.add_argument("--batch_size_per_gpu", type=int, default=3200, help="Batch size per GPU")
     parser.add_argument(
@@ -71,6 +72,8 @@ def parse_args():
         action="store_true",
         help="Use 8-bit Adam optimizer from bitsandbytes",
     )
+    parser.add_argument("--wandb_key", type=str, default=None, required=False)
+    parser.add_argument("--checkpoint_path", type=str, default=None)
 
     return parser.parse_args()
 
@@ -81,11 +84,56 @@ def parse_args():
 def main():
     args = parse_args()
 
-    checkpoint_path = str(files("f5_tts").joinpath(f"../../ckpts/{args.dataset_name}"))
+    if args.checkpoint_path is None:
+        args.checkpoint_path = str(files("f5_tts").joinpath(f"../../ckpts/{args.dataset_name}"))
+    else:
+        args.checkpoint_path = str(files("f5_tts").joinpath(f"../../ckpts/{args.checkpoint_path}"))
+
+    checkpoint_path = args.checkpoint_path
 
     # Model parameters based on experiment name
 
-    if args.exp_name == "F5TTS_v1_Base":
+    if args.wandb_key:
+        import wandb
+
+        wandb.login(key=args.wandb_key)
+
+    if args.exp_name == "ROTTS_v1_Base":
+        wandb_resume_id = None
+        model_cls = RoDiT
+        model_cfg = dict(
+            dim=1024,
+            depth=22,
+            heads=16,
+            ff_mult=2,
+            text_dim=512,
+            conv_layers=4,
+        )
+        if args.finetune:
+            if args.pretrain is None:
+                ckpt_path = str(cached_path("hf://SWivid/F5-TTS/F5TTS_v1_Base/model_1250000.safetensors"))
+            else:
+                ckpt_path = args.pretrain
+
+    elif args.exp_name == "ROTTS_Small":
+        wandb_resume_id = None
+        model_cls = RoDiT
+        model_cfg = dict(
+            dim=768,
+            depth=18,
+            heads=12,
+            ff_mult=2,
+            text_dim=512,
+            text_mask_padding=False,
+            conv_layers=4,
+            pe_attn_head=1,
+        )
+        if args.finetune:
+            if args.pretrain is None:
+                raise ValueError("ROTTS_Small with --finetune requires --pretrain <path>.")
+            ckpt_path = args.pretrain
+
+    elif args.exp_name == "F5TTS_v1_Base":
         wandb_resume_id = None
         model_cls = DiT
         model_cfg = dict(
@@ -180,7 +228,17 @@ def main():
         vocab_char_map=vocab_char_map,
     )
 
-    trainer = Trainer(
+    is_adapter_run = isinstance(model.transformer, RoDiT)
+    if is_adapter_run:
+        # Freeze entire base F5-TTS model; train only the input-level language adapter
+        for p in model.parameters():
+            p.requires_grad = False
+        model.transformer.freeze_backbone()
+        trainer_cls = LanguageAdapterTrainer
+    else:
+        trainer_cls = Trainer
+
+    trainer = trainer_cls(
         model,
         args.epochs,
         args.learning_rate,
@@ -203,7 +261,6 @@ def main():
     )
 
     train_dataset = load_dataset(args.dataset_name, tokenizer, mel_spec_kwargs=mel_spec_kwargs)
-
     trainer.train(
         train_dataset,
         resumable_with_seed=666,  # seed for shuffling dataset

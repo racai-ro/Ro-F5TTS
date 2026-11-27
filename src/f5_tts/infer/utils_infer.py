@@ -39,7 +39,7 @@ device = (
     "cuda"
     if torch.cuda.is_available()
     else "xpu"
-    if torch.xpu.is_available()
+    if hasattr(torch, "xpu") and torch.xpu.is_available()
     else "mps"
     if torch.backends.mps.is_available()
     else "cpu"
@@ -185,7 +185,68 @@ def transcribe(ref_audio, language=None):
 # load model checkpoint for inference
 
 
-def load_checkpoint(model, ckpt_path, device: str, dtype=None, use_ema=True):
+DEFAULT_BASE_F5TTS_CKPT = "hf://SWivid/F5-TTS/F5TTS_v1_Base/model_1250000.safetensors"
+
+
+def _extract_state_dict(ckpt_path: str, device: str, use_ema: bool = True) -> dict[str, torch.Tensor]:
+    ckpt_type = ckpt_path.split(".")[-1]
+    if ckpt_type == "safetensors":
+        from safetensors.torch import load_file
+
+        raw = load_file(ckpt_path, device=device)
+        checkpoint = {"ema_model_state_dict": raw} if use_ema else {"model_state_dict": raw}
+    else:
+        checkpoint = torch.load(ckpt_path, map_location=device, weights_only=True)
+
+    if use_ema and "ema_model_state_dict" in checkpoint:
+        state_dict = {
+            k.replace("ema_model.", ""): v
+            for k, v in checkpoint["ema_model_state_dict"].items()
+            if k not in ["initted", "update", "step"]
+        }
+    elif "model_state_dict" in checkpoint:
+        if use_ema and ckpt_type != "safetensors":
+            print("Warning: ema_model_state_dict not found in checkpoint; falling back to model_state_dict.")
+        state_dict = checkpoint["model_state_dict"]
+    else:
+        state_dict = checkpoint
+
+    # patch for backward compatibility, 305e3ea
+    for key in ["mel_spec.mel_stft.mel_scale.fb", "mel_spec.mel_stft.spectrogram.window"]:
+        state_dict.pop(key, None)
+
+    return state_dict
+
+
+def is_adapter_state_dict(state_dict: dict[str, torch.Tensor]) -> bool:
+    return bool(state_dict) and all(
+        k.startswith(("transformer.language_module.", "language_module.")) for k in state_dict
+    )
+
+
+def checkpoint_has_language_adapter(ckpt_path: str) -> bool:
+    """Inspect checkpoint keys to detect whether it contains Ro-F5TTS `language_module` weights."""
+    if ckpt_path.endswith(".safetensors"):
+        from safetensors import safe_open
+
+        with safe_open(ckpt_path, framework="pt", device="cpu") as f:
+            return any("language_module." in k for k in f.keys())
+    checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    for subkey in ("ema_model_state_dict", "model_state_dict"):
+        if isinstance(checkpoint, dict) and subkey in checkpoint:
+            return any("language_module." in k for k in checkpoint[subkey])
+    return isinstance(checkpoint, dict) and any("language_module." in k for k in checkpoint)
+
+
+def _normalize_adapter_keys(adapter_sd: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    return {
+        (k if k.startswith("transformer.") else f"transformer.{k}"): v
+        for k, v in adapter_sd.items()
+        if k.startswith(("transformer.language_module.", "language_module."))
+    }
+
+
+def load_checkpoint(model, ckpt_path, device: str, dtype=None, use_ema=True, adapter_ckpt_path: str = ""):
     if dtype is None:
         dtype = (
             torch.float16
@@ -196,36 +257,33 @@ def load_checkpoint(model, ckpt_path, device: str, dtype=None, use_ema=True):
         )
     model = model.to(dtype)
 
-    ckpt_type = ckpt_path.split(".")[-1]
-    if ckpt_type == "safetensors":
-        from safetensors.torch import load_file
+    state_dict = _extract_state_dict(ckpt_path, device=device, use_ema=use_ema)
 
-        checkpoint = load_file(ckpt_path, device=device)
-    else:
-        checkpoint = torch.load(ckpt_path, map_location=device, weights_only=True)
+    # Support passing an adapter-only checkpoint directly as ckpt_path (auto-loads base F5-TTS v1)
+    if not adapter_ckpt_path and is_adapter_state_dict(state_dict):
+        from cached_path import cached_path
 
-    if use_ema:
-        if ckpt_type == "safetensors":
-            checkpoint = {"ema_model_state_dict": checkpoint}
-        checkpoint["model_state_dict"] = {
-            k.replace("ema_model.", ""): v
-            for k, v in checkpoint["ema_model_state_dict"].items()
-            if k not in ["initted", "step"]
-        }
+        adapter_sd = _normalize_adapter_keys(state_dict)
+        base_ckpt = str(cached_path(DEFAULT_BASE_F5TTS_CKPT))
+        state_dict = _extract_state_dict(base_ckpt, device=device, use_ema=True)
+        state_dict.update(adapter_sd)
+    elif adapter_ckpt_path:
+        adapter_sd = _normalize_adapter_keys(_extract_state_dict(adapter_ckpt_path, device=device, use_ema=use_ema))
+        state_dict.update(adapter_sd)
 
-        # patch for backward compatibility, 305e3ea
-        for key in ["mel_spec.mel_stft.mel_scale.fb", "mel_spec.mel_stft.spectrogram.window"]:
-            if key in checkpoint["model_state_dict"]:
-                del checkpoint["model_state_dict"][key]
+    load_result = model.load_state_dict(state_dict, strict=False)
+    if load_result.missing_keys:
+        raise RuntimeError(
+            f"Missing required key(s) in checkpoint for {model.__class__.__name__}: {load_result.missing_keys}"
+        )
+    if load_result.unexpected_keys:
+        preview = load_result.unexpected_keys[:8]
+        suffix = f" ... (+{len(load_result.unexpected_keys) - 8} more)" if len(load_result.unexpected_keys) > 8 else ""
+        print(f"Warning: ignoring unexpected checkpoint keys: {preview}{suffix}")
 
-        model.load_state_dict(checkpoint["model_state_dict"])
-    else:
-        if ckpt_type == "safetensors":
-            checkpoint = {"model_state_dict": checkpoint}
-        model.load_state_dict(checkpoint["model_state_dict"])
-
-    del checkpoint
-    torch.cuda.empty_cache()
+    del state_dict
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     return model.to(device)
 
@@ -242,6 +300,7 @@ def load_model(
     ode_method=ode_method,
     use_ema=True,
     device=device,
+    adapter_ckpt_path: str = "",
 ):
     if vocab_file == "":
         vocab_file = str(files("f5_tts").joinpath("infer/examples/vocab.txt"))
@@ -249,7 +308,10 @@ def load_model(
 
     print("\nvocab : ", vocab_file)
     print("token : ", tokenizer)
-    print("model : ", ckpt_path, "\n")
+    print("model : ", ckpt_path)
+    if adapter_ckpt_path:
+        print("adapter:", adapter_ckpt_path)
+    print()
 
     vocab_char_map, vocab_size = get_tokenizer(vocab_file, tokenizer)
     model = CFM(
@@ -269,7 +331,10 @@ def load_model(
     ).to(device)
 
     dtype = torch.float32 if mel_spec_type == "bigvgan" else None
-    model = load_checkpoint(model, ckpt_path, device, dtype=dtype, use_ema=use_ema)
+    model = load_checkpoint(model, ckpt_path, device, dtype=dtype, use_ema=use_ema, adapter_ckpt_path=adapter_ckpt_path)
+
+    # Set model to evaluation mode for inference
+    model.eval()
 
     return model
 
@@ -405,7 +470,8 @@ def infer_process(
         print(f"gen_text {i}", gen_text)
     print("\n")
 
-    show_info(f"Generating audio in {len(gen_text_batches)} batches...")
+    if show_info is not None:
+        show_info(f"Generating audio in {len(gen_text_batches)} batches...")
     return next(
         infer_batch_process(
             (audio, sr),

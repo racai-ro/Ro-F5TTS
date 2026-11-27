@@ -1,4 +1,5 @@
 import json
+import os
 from importlib.resources import files
 
 import torch
@@ -92,8 +93,10 @@ class CustomDataset(Dataset):
         mel_spec_type="vocos",
         preprocessed_mel=False,
         mel_spec_module: nn.Module | None = None,
+        data_dir: str | None = None,
     ):
         self.data = custom_dataset
+
         self.durations = durations
         self.target_sample_rate = target_sample_rate
         self.hop_length = hop_length
@@ -101,6 +104,7 @@ class CustomDataset(Dataset):
         self.win_length = win_length
         self.mel_spec_type = mel_spec_type
         self.preprocessed_mel = preprocessed_mel
+        self.data_dir = data_dir
 
         if not preprocessed_mel:
             self.mel_spectrogram = default(
@@ -129,6 +133,8 @@ class CustomDataset(Dataset):
         while True:
             row = self.data[index]
             audio_path = row["audio_path"]
+            if not os.path.isabs(audio_path) and self.data_dir is not None:
+                audio_path = os.path.join(self.data_dir, audio_path)
             text = row["text"]
             duration = row["duration"]
 
@@ -261,7 +267,10 @@ def load_dataset(
             try:
                 train_dataset = load_from_disk(f"{rel_data_path}/raw")
             except:  # noqa: E722
-                train_dataset = Dataset_.from_file(f"{rel_data_path}/raw.arrow")
+                raw_arrow = f"{rel_data_path}/raw.arrow"
+                if not os.path.exists(raw_arrow) and os.path.exists(f"{rel_data_path}/raw_with_client_id.arrow"):
+                    raw_arrow = f"{rel_data_path}/raw_with_client_id.arrow"
+                train_dataset = Dataset_.from_file(raw_arrow)
             preprocessed_mel = False
         elif audio_type == "mel":
             train_dataset = Dataset_.from_file(f"{rel_data_path}/mel.arrow")
@@ -272,6 +281,7 @@ def load_dataset(
         train_dataset = CustomDataset(
             train_dataset,
             durations=durations,
+            data_dir=rel_data_path,
             preprocessed_mel=preprocessed_mel,
             mel_spec_module=mel_spec_module,
             **mel_spec_kwargs,
@@ -287,7 +297,7 @@ def load_dataset(
             data_dict = json.load(f)
         durations = data_dict["duration"]
         train_dataset = CustomDataset(
-            train_dataset, durations=durations, preprocessed_mel=preprocessed_mel, **mel_spec_kwargs
+            train_dataset, durations=durations, data_dir=dataset_name, preprocessed_mel=False, **mel_spec_kwargs
         )
 
     elif dataset_type == "HFDataset":

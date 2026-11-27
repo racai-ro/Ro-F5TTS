@@ -98,8 +98,12 @@ def list_str_to_idx(
     text: list[str] | list[list[str]],
     vocab_char_map: dict[str, int],  # {char: idx}
     padding_value=-1,
+    switch_char: str | None = None,
 ) -> int["b nt"]:  # noqa: F722
-    list_idx_tensors = [torch.tensor([vocab_char_map.get(c, 0) for c in t]) for t in text]  # pinyin or char style
+    list_idx_tensors = [
+        torch.tensor([-2 if (switch_char is not None and c == switch_char) else vocab_char_map.get(c, 0) for c in t])
+        for t in text
+    ]  # pinyin or char style
     text = pad_sequence(list_idx_tensors, padding_value=padding_value, batch_first=True)
     return text
 
@@ -144,10 +148,6 @@ def get_tokenizer(dataset_name, tokenizer: str = "pinyin"):
 
 
 def convert_char_to_pinyin(text_list, polyphone=True):
-    if jieba.dt.initialized is False:
-        jieba.default_logger.setLevel(50)  # CRITICAL
-        jieba.initialize()
-
     final_text_list = []
     custom_trans = str.maketrans(
         {";": ",", "“": '"', "”": '"', "‘": "'", "’": "'"}
@@ -159,6 +159,16 @@ def convert_char_to_pinyin(text_list, polyphone=True):
         )
 
     for text in text_list:
+        if not any(is_chinese(c) for c in text):
+            # Pass non-Chinese text (e.g. Romanian with diacritics, English) through
+            # character-by-character so jieba does not split around multi-byte Latin letters.
+            final_text_list.append(list(text))
+            continue
+
+        if jieba.dt.initialized is False:
+            jieba.default_logger.setLevel(50)  # CRITICAL
+            jieba.initialize()
+
         char_list = []
         text = text.translate(custom_trans)
         for seg in jieba.cut(text):
